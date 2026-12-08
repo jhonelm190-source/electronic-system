@@ -1,10 +1,6 @@
 <?php
 // ElectroHub — Database Connection & Auto-Initialization (Local XAMPP & TiDB Cloud / Vercel)
 
-if (session_status() === PHP_SESSION_NONE) {
-    session_start();
-}
-
 /**
  * Load key=value pairs from project root .env if present (for local testing without committing secrets).
  */
@@ -52,6 +48,99 @@ define('DB_PORT', env_or_default('DB_PORT', '3306'));
 define('DB_USER', env_or_default('DB_USER', 'root'));
 define('DB_PASS', getenv('DB_PASS') !== false ? (string)getenv('DB_PASS') : (string)($_ENV['DB_PASS'] ?? ''));
 define('DB_NAME', env_or_default('DB_NAME', 'electronics_db'));
+
+/**
+ * Database-backed PHP session handler for stateless serverless environments (Vercel).
+ */
+class DbSessionHandler implements SessionHandlerInterface {
+    private static bool $tableEnsured = false;
+
+    private function ensureTable(PDO $pdo): void {
+        if (self::$tableEnsured) {
+            return;
+        }
+        $pdo->exec(
+            "CREATE TABLE IF NOT EXISTS `php_sessions` (
+                `id` VARCHAR(128) NOT NULL PRIMARY KEY,
+                `data` MEDIUMTEXT NOT NULL,
+                `updated_at` INT UNSIGNED NOT NULL
+            ) ENGINE=InnoDB"
+        );
+        self::$tableEnsured = true;
+    }
+
+    public function open(string $path, string $name): bool {
+        return true;
+    }
+
+    public function close(): bool {
+        return true;
+    }
+
+    public function read(string $id): string|false {
+        try {
+            $pdo = get_db_connection();
+            $this->ensureTable($pdo);
+            $stmt = $pdo->prepare("SELECT `data` FROM `php_sessions` WHERE `id` = ? AND `updated_at` >= ?");
+            $stmt->execute([$id, time() - (int)ini_get('session.gc_maxlifetime')]);
+            $row = $stmt->fetch();
+            return $row ? (string)$row['data'] : '';
+        } catch (Throwable $e) {
+            return '';
+        }
+    }
+
+    public function write(string $id, string $data): bool {
+        try {
+            $pdo = get_db_connection();
+            $this->ensureTable($pdo);
+            $stmt = $pdo->prepare(
+                "INSERT INTO `php_sessions` (`id`, `data`, `updated_at`) VALUES (?, ?, ?)
+                 ON DUPLICATE KEY UPDATE `data` = VALUES(`data`), `updated_at` = VALUES(`updated_at`)"
+            );
+            return $stmt->execute([$id, $data, time()]);
+        } catch (Throwable $e) {
+            return false;
+        }
+    }
+
+    public function destroy(string $id): bool {
+        try {
+            $pdo = get_db_connection();
+            $this->ensureTable($pdo);
+            $stmt = $pdo->prepare("DELETE FROM `php_sessions` WHERE `id` = ?");
+            return $stmt->execute([$id]);
+        } catch (Throwable $e) {
+            return false;
+        }
+    }
+
+    public function gc(int $max_lifetime): int|false {
+        try {
+            $pdo = get_db_connection();
+            $this->ensureTable($pdo);
+            $stmt = $pdo->prepare("DELETE FROM `php_sessions` WHERE `updated_at` < ?");
+            $stmt->execute([time() - $max_lifetime]);
+            return $stmt->rowCount();
+        } catch (Throwable $e) {
+            return false;
+        }
+    }
+}
+
+if (session_status() === PHP_SESSION_NONE) {
+    if (getenv('VERCEL') || !in_array(strtolower(DB_HOST), ['localhost', '127.0.0.1'], true)) {
+        session_set_save_handler(new DbSessionHandler(), true);
+        session_set_cookie_params([
+            'lifetime' => 86400,
+            'path' => '/',
+            'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+    }
+    session_start();
+}
 
 function get_db_connection(): PDO {
     static $pdo = null;
