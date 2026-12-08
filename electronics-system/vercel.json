@@ -1,14 +1,14 @@
 {
   "functions": {
     "api/router.php": {
-      "runtime": "vercel-php@0.8.0"
+      "runtime": "vercel-php@0.8.0",
+      "includeFiles": "{index.php,login.php,dashboard.php,api/**,config/**,database/**}"
     }
   },
-  "rewrites": [
-    { "source": "/", "destination": "/api/router.php?__page=index.php" },
-    { "source": "/index.php", "destination": "/api/router.php?__page=index.php" },
-    { "source": "/login.php", "destination": "/api/router.php?__page=login.php" },
-    { "source": "/dashboard.php", "destination": "/api/router.php?__page=dashboard.php" },
-    { "source": "/api/(.*\\.php)", "destination": "/api/router.php?__api=$1" }
+  "routes": [
+    { "src": "^/$", "dest": "/api/router?__page=index.php" },
+    { "src": "^/(index|login|dashboard)\\.php$", "dest": "/api/router?__page=$1.php" },
+    { "src": "^/api/(.+\\.php)$", "dest": "/api/router?__api=$1" },
+    { "src": "^/(config|database)/.*", "status": 403, "dest": "/api/router?__page=403" }
   ]
 }
