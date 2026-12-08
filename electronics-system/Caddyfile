@@ -1,0 +1,9 @@
+:{$PORT:80} {
+	root * /app/public
+	encode zstd gzip
+
+	@blocked path /.env* /config/* /database/* /Dockerfile /Caddyfile /README.md /ELECTRONICS_PROMPT.md
+	respond @blocked 403
+
+	php_server
+}

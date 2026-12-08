@@ -1,14 +1,57 @@
 <?php
-// ElectroHub — Database Connection & Auto-Initialization (XAMPP MySQL)
+// ElectroHub — Database Connection & Auto-Initialization (Local XAMPP & TiDB Cloud / Vercel)
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-define('DB_HOST', 'localhost');
-define('DB_USER', 'root');
-define('DB_PASS', '');
-define('DB_NAME', 'electronics_db');
+/**
+ * Load key=value pairs from project root .env if present (for local testing without committing secrets).
+ */
+function load_local_env(string $envPath): void {
+    if (!is_file($envPath) || !is_readable($envPath)) {
+        return;
+    }
+    $lines = file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if ($lines === false) {
+        return;
+    }
+    foreach ($lines as $line) {
+        $trimmed = trim($line);
+        if ($trimmed === '' || str_starts_with($trimmed, '#') || !str_contains($trimmed, '=')) {
+            continue;
+        }
+        [$key, $val] = explode('=', $trimmed, 2);
+        $key = trim($key);
+        $val = trim($val);
+        if ((str_starts_with($val, '"') && str_ends_with($val, '"')) || (str_starts_with($val, "'") && str_ends_with($val, "'"))) {
+            $val = substr($val, 1, -1);
+        }
+        if ($key !== '' && getenv($key) === false) {
+            putenv("$key=$val");
+            $_ENV[$key] = $val;
+        }
+    }
+}
+
+load_local_env(__DIR__ . '/../.env');
+
+function env_or_default(string $key, string $default): string {
+    $val = getenv($key);
+    if ($val !== false && $val !== '') {
+        return $val;
+    }
+    if (isset($_ENV[$key]) && $_ENV[$key] !== '') {
+        return (string)$_ENV[$key];
+    }
+    return $default;
+}
+
+define('DB_HOST', env_or_default('DB_HOST', 'localhost'));
+define('DB_PORT', env_or_default('DB_PORT', '3306'));
+define('DB_USER', env_or_default('DB_USER', 'root'));
+define('DB_PASS', getenv('DB_PASS') !== false ? (string)getenv('DB_PASS') : (string)($_ENV['DB_PASS'] ?? ''));
+define('DB_NAME', env_or_default('DB_NAME', 'electronics_db'));
 
 function get_db_connection(): PDO {
     static $pdo = null;
@@ -17,38 +60,47 @@ function get_db_connection(): PDO {
     }
 
     try {
-        // Connect without DB first so we can auto-create electronics_db if missing
-        $serverPdo = new PDO(
-            'mysql:host=' . DB_HOST . ';charset=utf8mb4',
-            DB_USER,
-            DB_PASS,
-            [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ]
-        );
-        $serverPdo->exec("CREATE DATABASE IF NOT EXISTS `" . DB_NAME . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        $isLocal = in_array(strtolower(DB_HOST), ['localhost', '127.0.0.1'], true);
+        $options = [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            PDO::ATTR_EMULATE_PREPARES => false,
+        ];
 
+        $caPath = __DIR__ . '/ca.pem';
+        if (!$isLocal && is_file($caPath)) {
+            $options[PDO::MYSQL_ATTR_SSL_CA] = $caPath;
+            $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+        }
+
+        if ($isLocal) {
+            // Connect without DB first on local XAMPP so we can auto-create electronics_db if missing
+            $serverPdo = new PDO(
+                'mysql:host=' . DB_HOST . ';port=' . DB_PORT . ';charset=utf8mb4',
+                DB_USER,
+                DB_PASS,
+                $options
+            );
+            $serverPdo->exec("CREATE DATABASE IF NOT EXISTS `" . DB_NAME . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+        }
+
+        $dsn = 'mysql:host=' . DB_HOST . ';port=' . DB_PORT . ';dbname=' . DB_NAME . ';charset=utf8mb4';
         $pdo = new PDO(
-            'mysql:host=' . DB_HOST . ';dbname=' . DB_NAME . ';charset=utf8mb4',
+            $dsn,
             DB_USER,
             DB_PASS,
-            [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ]
+            $options
         );
 
         initialize_schema_and_seed($pdo);
         return $pdo;
     } catch (PDOException $e) {
+        error_log('Database connection error: ' . $e->getMessage());
         http_response_code(500);
         header('Content-Type: application/json; charset=utf-8');
         echo json_encode([
             'success' => false,
-            'message' => 'Database connection failed. Make sure MySQL is running in XAMPP. Error: ' . $e->getMessage()
+            'message' => 'Database connection failed. Please check database configuration.'
         ]);
         exit;
     }
