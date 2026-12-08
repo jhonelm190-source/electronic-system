@@ -1,0 +1,13 @@
+{
+  "functions": {
+    "api/*.php": {
+      "runtime": "vercel-php@0.8.0"
+    }
+  },
+  "rewrites": [
+    { "source": "/", "destination": "/api/router.php?page=index.php" },
+    { "source": "/index.php", "destination": "/api/router.php?page=index.php" },
+    { "source": "/login.php", "destination": "/api/router.php?page=login.php" },
+    { "source": "/dashboard.php", "destination": "/api/router.php?page=dashboard.php" }
+  ]
+}
